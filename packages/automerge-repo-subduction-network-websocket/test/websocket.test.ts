@@ -95,4 +95,48 @@ describe("owned WebSocket transport", () => {
     expect(socket.onmessage).toBeNull()
     expect(socket.onclose).toBeNull()
   })
+
+  it.each(["error", "close", "timeout"])(
+    "switches only a failed open to HTTPS (%s)",
+    async event => {
+      vi.useFakeTimers()
+      try {
+        const fallback = { open: vi.fn(), timeoutMs: 40 }
+        const opening = openTransport(
+          new URL("wss://relay.test"),
+          abort.signal,
+          fallback
+        )
+        const socket = TestWebSocket.sockets[0]
+        if (event === "error") socket.onerror!()
+        if (event === "close") socket.onclose!()
+        if (event === "timeout") await vi.advanceTimersByTimeAsync(40)
+        await opening
+        expect(socket.close).toHaveBeenCalledOnce()
+        expect(fallback.open).toHaveBeenCalledOnce()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it("does not fall back after opening, on invalid frames or cancellation", async () => {
+    const fallback = { open: vi.fn(), timeoutMs: 100 }
+    const connect = () =>
+      openTransport(new URL("wss://relay.test"), abort.signal, fallback)
+    const first = connect()
+    TestWebSocket.sockets[0].onopen!()
+    const transport = await first
+    TestWebSocket.sockets[0].onerror!()
+    await expect(transport.recvBytes()).rejects.toThrow("failed")
+    const invalid = connect()
+    TestWebSocket.sockets[1].onmessage!({ data: "text" })
+    await expect(invalid).rejects.toThrow("binary")
+    const cancelled = connect()
+    TestWebSocket.sockets[2].onerror!()
+    abort.abort()
+    await expect(cancelled).rejects.toBe(abort.signal.reason)
+    expect(fallback.open).not.toHaveBeenCalled()
+  })
 })

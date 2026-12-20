@@ -1,9 +1,17 @@
 import type * as N from "@automerge/subduction/slim"
 
+export interface Fallback {
+  open(): Promise<N.Transport>
+  timeoutMs: number
+}
+
+class SocketFailure extends Error {}
+
 /** One fresh wire per native attempt. Aborting an unfinished open closes its socket. */
 export async function openTransport(
   url: URL,
-  signal: AbortSignal
+  signal: AbortSignal,
+  fallback?: Fallback
 ): Promise<N.Transport> {
   signal.throwIfAborted()
   const socket = new WebSocket(url)
@@ -38,8 +46,10 @@ export async function openTransport(
   const abort = () => finish(signal.reason)
   signal.addEventListener("abort", abort, { once: true })
   socket.onopen = resolveOpen
-  socket.onclose = () => finish(new Error("Subduction WebSocket closed"))
-  socket.onerror = () => finish(new Error("Subduction WebSocket failed"))
+  socket.onclose = () =>
+    finish(new SocketFailure("Subduction WebSocket closed"))
+  socket.onerror = () =>
+    finish(new SocketFailure("Subduction WebSocket failed"))
   socket.onmessage = event => {
     if (!(event.data instanceof ArrayBuffer)) {
       finish(new Error("Expected a binary Subduction WebSocket frame"))
@@ -71,11 +81,21 @@ export async function openTransport(
       else callbacks.add(callback)
     },
   }
+  // Only the open is eligible for fallback. Authentication belongs to the dial.
+  const timer =
+    fallback &&
+    setTimeout(
+      () => finish(new SocketFailure("Subduction WebSocket open timed out")),
+      fallback.timeoutMs
+    )
   try {
     await opened
     return transport
   } catch (cause) {
-    finish(cause)
+    signal.throwIfAborted()
+    if (fallback && cause instanceof SocketFailure) return fallback.open()
     throw cause
+  } finally {
+    clearTimeout(timer)
   }
 }
