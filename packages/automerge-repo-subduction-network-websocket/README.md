@@ -19,6 +19,17 @@ const backend = new SubductionBackend({ storage, network: [server] })
 await server.connected()
 ```
 
+To opt into HTTPS fallback, pass `longPollFallback: "https://example.com"`
+alongside the retry options. Use the HTTPS base of the same Subduction relay
+without the `/lp` suffix. This requires a Subduction build exporting
+`openLongPollTransport` and a relay with long polling enabled.
+
+Every attempt tries WSS first. An error, close or timeout before opening
+switches that attempt to HTTPS. The open gets 1.5 seconds or half the attempt
+timeout, whichever is shorter. Both transports share one dial, service name
+and authentication policy. Cancellation, invalid frames and failed handshakes
+never trigger fallback.
+
 The server is a WebSocket URL string, a `URL`, or `{ url, serviceName? }`; the
 service name used for discovery defaults to the URL's host. The handshake is
 signed with the backend's signer. You can also call
