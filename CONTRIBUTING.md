@@ -108,3 +108,18 @@ push them manually. If releasing both groups, push the `default` tag first and
 wait for its npm publish to succeed before pushing the `keyhive` tag. Keyhive's
 `workspace:*` dependencies on Repo and the Subduction backend resolve to the
 exact versions from the tagged commit.
+
+## Subduction WebSocket adapter previews
+
+To share a build from a fork, push a unique `preview-websocket-*` tag to that fork.
+For example, `preview-websocket-test-1` builds the tagged commit and attaches
+`subduction-websocket.tgz` to a GitHub prerelease. This leaves npm and the latest release
+unchanged. Use a new tag for each build.
+
+Install the tarball from
+`https://github.com/OWNER/REPO/releases/download/TAG/subduction-websocket.tgz`.
+Replace `OWNER`, `REPO` and `TAG` with the fork and preview tag.
+
+For HTTPS fallback, also pin a build of `@automerge/subduction` exporting
+`openLongPollTransport` across the entire dependency graph. The adapter and
+backend must share the initialized WASM instance.
