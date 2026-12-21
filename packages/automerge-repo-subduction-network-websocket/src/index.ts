@@ -3,7 +3,8 @@ import type {
   NetworkAdapterHost,
   SubductionDial,
 } from "@automerge/automerge-repo-subduction/slim"
-import { openTransport } from "./websocket.js"
+import * as wasm from "@automerge/subduction/slim"
+import { openTransport, type Fallback } from "./websocket.js"
 
 export { WebSocketListenerAdapter } from "./listener.js"
 
@@ -15,6 +16,8 @@ type DialHandle = ReturnType<SubductionDial>
 export type WebSocketConnectionStatus = "idle" | DialHandle["status"]["state"]
 
 export interface WebSocketNetworkAdapterOptions {
+  /** HTTPS relay base URL without /lp. Only used when WSS fails to open. */
+  longPollFallback?: string | URL
   /** Disable retries or override the native backoff policy. */
   retry?: false | { initialMs?: number; maxMs?: number; stableMs?: number }
   /** Time allowed for each open, handshake, and registration. Default: 10s. */
@@ -27,6 +30,7 @@ export interface WebSocketNetworkAdapterOptions {
 export class WebSocketNetworkAdapter implements NetworkAdapter {
   readonly url: string
   readonly #options: Parameters<SubductionDial>[1]
+  readonly #fallback?: Fallback
   #handle?: DialHandle
   #status: WebSocketConnectionStatus = "idle"
   #error?: Error
@@ -45,6 +49,34 @@ export class WebSocketNetworkAdapter implements NetworkAdapter {
     if (url.protocol !== "ws:" && url.protocol !== "wss:")
       throw new TypeError("Subduction servers must use ws: or wss:")
     this.url = url.href
+    const attemptTimeoutMilliseconds =
+      options.connectTimeoutMilliseconds ?? 10_000
+    if (options.longPollFallback !== undefined) {
+      const base = new URL(options.longPollFallback)
+      if (
+        url.protocol !== "wss:" ||
+        base.protocol !== "https:" ||
+        base.username ||
+        base.password ||
+        /[?#]/.test(base.href)
+      )
+        throw new TypeError(
+          "Expected WSS and an HTTPS relay base URL without credentials, query or fragment"
+        )
+      // Older releases support WSS. A static reference to the optional
+      // export produces a missing-export warning when bundling those releases.
+      const open = Reflect.get(wasm, "openLongPollTransport") as
+        | ((base: string) => Promise<wasm.Transport>)
+        | undefined
+      if (typeof open !== "function")
+        throw new Error(
+          "Long polling requires Subduction with openLongPollTransport"
+        )
+      this.#fallback = {
+        open: () => open(base.href),
+        timeoutMs: Math.min(1500, attemptTimeoutMilliseconds / 2),
+      }
+    }
     this.#options = {
       audience: { serviceName: config.serviceName ?? url.host },
       retry:
@@ -55,7 +87,7 @@ export class WebSocketNetworkAdapter implements NetworkAdapter {
               maxDelayMilliseconds: options.retry?.maxMs,
               healthyAfterMilliseconds: options.retry?.stableMs,
             },
-      attemptTimeoutMilliseconds: options.connectTimeoutMilliseconds ?? 10_000,
+      attemptTimeoutMilliseconds,
       settleAfterMilliseconds: options.settleAfterMilliseconds ?? 10_000,
     }
   }
@@ -102,7 +134,10 @@ export class WebSocketNetworkAdapter implements NetworkAdapter {
     if (this.#closing || this.#handle || this.#status === "closed")
       throw new Error("Adapter already started or closed")
     this.#handle = dial(
-      { connect: signal => openTransport(new URL(this.url), signal) },
+      {
+        connect: signal =>
+          openTransport(new URL(this.url), signal, this.#fallback),
+      },
       this.#options
     )
     this.#handle.subscribe(({ state, lastFailure }) => {
